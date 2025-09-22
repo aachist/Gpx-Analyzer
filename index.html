@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>GPX Анализатор</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    h1 { color: #2c3e50; }
+    table { border-collapse: collapse; margin-top: 20px; width: 60%; }
+    table, th, td { border: 1px solid #444; }
+    th, td { padding: 8px; text-align: center; }
+    button { margin-top: 20px; padding: 10px 20px; cursor: pointer; border-radius: 6px; border: none; background: #3498db; color: #fff; font-size: 14px; }
+    button:hover { background: #2980b9; }
+  </style>
+</head>
+<body>
+  <h1>GPX Анализатор</h1>
+  <input type="file" id="fileInput" accept=".gpx">
+  <table id="infoTable" style="display:none;">
+    <thead>
+      <tr>
+        <th>Дата</th>
+        <th>Длина маршрута (км)</th>
+        <th>Время в пути</th>
+        <th>Макс. перепад высот (м)</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+  <button id="exitBtn" style="display:none; background:#e74c3c;">Завершить работу</button>
+
+  <script>
+    document.getElementById('fileInput').addEventListener('change', function(evt) {
+      const file = evt.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const parser = new DOMParser();
+        const xmlDoc = parser.parseFromString(e.target.result, 'application/xml');
+
+        const trkpts = xmlDoc.getElementsByTagName('trkpt');
+        if (trkpts.length === 0) {
+          alert('Файл не содержит треков');
+          return;
+        }
+
+        let coords = [];
+        let times = [];
+        let elevs = [];
+
+        for (let pt of trkpts) {
+          let lat = parseFloat(pt.getAttribute('lat'));
+          let lon = parseFloat(pt.getAttribute('lon'));
+          let eleTag = pt.getElementsByTagName('ele')[0];
+          let timeTag = pt.getElementsByTagName('time')[0];
+
+          if (lat && lon) coords.push([lat, lon]);
+          if (eleTag) elevs.push(parseFloat(eleTag.textContent));
+          if (timeTag) times.push(new Date(timeTag.textContent));
+        }
+
+        // Расчёт длины маршрута (Haversine formula)
+        function haversine(lat1, lon1, lat2, lon2) {
+          const R = 6371e3; // радиус Земли (м)
+          const toRad = x => x * Math.PI / 180;
+          const dLat = toRad(lat2 - lat1);
+          const dLon = toRad(lon2 - lon1);
+          const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+                    Math.sin(dLon/2) * Math.sin(dLon/2);
+          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+          return R * c;
+        }
+
+        let dist = 0;
+        for (let i = 1; i < coords.length; i++) {
+          dist += haversine(coords[i-1][0], coords[i-1][1], coords[i][0], coords[i][1]);
+        }
+        dist = (dist / 1000).toFixed(2); // км
+
+        // Время в пути
+        let duration = "нет данных";
+        if (times.length > 1) {
+          let diffMs = times[times.length-1] - times[0];
+          let hours = Math.floor(diffMs / (1000*60*60));
+          let mins = Math.floor((diffMs % (1000*60*60)) / (1000*60));
+          duration = `${hours}ч ${mins}м`;
+        }
+
+        // Перепад высот
+        let elevDiff = "нет данных";
+        if (elevs.length > 1) {
+          elevDiff = (Math.max(...elevs) - Math.min(...elevs)).toFixed(0);
+        }
+
+        // Дата (по первой точке)
+        let dateStr = times.length > 0 ? times[0].toLocaleDateString() : "нет данных";
+
+        // Заполняем таблицу
+        const tbody = document.querySelector('#infoTable tbody');
+        tbody.innerHTML = `<tr><td>${dateStr}</td><td>${dist}</td><td>${duration}</td><td>${elevDiff}</td></tr>`;
+        document.getElementById('infoTable').style.display = 'table';
+        document.getElementById('exitBtn').style.display = 'inline-block';
+      };
+      reader.readAsText(file);
+    });
+
+    document.getElementById('exitBtn').addEventListener('click', function(){
+      document.body.innerHTML = '<h2>Программа завершена</h2>';
+    });
+  </script>
+</body>
+</html>
