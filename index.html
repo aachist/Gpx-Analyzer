@@ -1,176 +1,242 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8">
-  <title>GPX Анализатор</title>
+  <meta charset="utf-8" />
+  <title>GPX → tracksArchive.xml</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <style>
-    body { font-family: Arial, sans-serif; margin: 20px; }
-    h1 { color: #2c3e50; }
-    table { border-collapse: collapse; margin-top: 20px; width: 60%; }
-    table, th, td { border: 1px solid #444; }
-    th, td { padding: 8px; text-align: center; }
-    button { margin-top: 20px; padding: 10px 20px; cursor: pointer; border-radius: 6px; border: none; background: #3498db; color: #fff; font-size: 14px; }
-    button:hover { background: #2980b9; }
-    #fileNameDisplay { margin-top: 15px; font-weight: bold; color: #16a085; }
+    body { font-family: Arial, sans-serif; margin: 18px; color:#222; }
+    h1 { color:#2c3e50; }
+    .controls { margin-bottom: 12px; }
+    button { padding:10px 14px; margin-right:8px; border:0; border-radius:6px; cursor:pointer; font-size:14px; }
+    #processBtn { background:#3498db; color:white; }
+    #saveBtn { background:#27ae60; color:white; }
+    #info { margin-top:10px; color:#555; font-size:14px; }
+    table { width:100%; border-collapse:collapse; margin-top:16px; }
+    th, td { border:1px solid #ddd; padding:8px; text-align:center; font-size:13px; }
+    th { background:#f7f7f7; }
+    #message { margin-top:10px; font-weight:600; color:#16a085; }
   </style>
 </head>
 <body>
-  <h1>GPX Анализатор</h1>
-  <p>Загрузите GPX и (при необходимости) существующий XML для обновления.</p>
-  <input type="file" id="gpxInput" accept=".gpx">
-  <input type="file" id="xmlInput" accept=".xml">
-  
-  <table id="infoTable" style="display:none;">
+  <h1>GPX → tracksArchive.xml</h1>
+
+  <div class="controls">
+    <button id="processBtn">Обработать GPX файлы</button>
+    <button id="saveBtn" disabled>Запись треков в XML</button>
+  </div>
+
+  <div id="info">Обработано треков: <span id="count">0</span></div>
+  <div id="message"></div>
+
+  <table id="outTable" style="display:none;">
     <thead>
       <tr>
-        <th>Дата</th>
-        <th>Длина маршрута (км)</th>
-        <th>Время в пути</th>
-        <th>Макс. перепад высот (м)</th>
+        <th>#</th>
+        <th>date</th>
+        <th>km</th>
+        <th>h</th>
+        <th>m</th>
+        <th>drop</th>
+        <th>file</th>
       </tr>
     </thead>
     <tbody></tbody>
   </table>
-  <div id="fileNameDisplay" style="display:none;"></div>
-  <button id="saveBtn" style="display:none; background:#27ae60;">Сохранить в XML</button>
-  <button id="exitBtn" style="display:none; background:#e74c3c;">Завершить работу</button>
 
-  <script>
-    let lastData = null;
-    let existingXML = null;
-    let generatedFileName = "";
+<script>
+let rows = [];
+let totalProcessed = 0;
 
-    document.getElementById('gpxInput').addEventListener('change', function(evt) {
-      const file = evt.target.files[0];
-      if (!file) return;
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371e3;
+  const toRad = x => x * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat/2)**2 +
+            Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+            Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
 
-      const reader = new FileReader();
-      reader.onload = function(e) {
+function parseDateStr(str) {
+  // dd.mm.yyyy → Date
+  const [d,m,y] = str.split('.');
+  return new Date(parseInt(y), parseInt(m)-1, parseInt(d));
+}
+
+function analyzeTrackPoints(trkpts, fileName) {
+  if (!trkpts || trkpts.length === 0) return null;
+
+  const coords = [], times = [], elevs = [];
+  for (const pt of trkpts) {
+    const lat = parseFloat(pt.getAttribute('lat'));
+    const lon = parseFloat(pt.getAttribute('lon'));
+    if (!isFinite(lat) || !isFinite(lon)) continue;
+    coords.push([lat, lon]);
+
+    const eleTag = pt.getElementsByTagName('ele')[0];
+    if (eleTag) elevs.push(parseFloat(eleTag.textContent));
+
+    const timeTag = pt.getElementsByTagName('time')[0];
+    if (timeTag) times.push(new Date(timeTag.textContent));
+  }
+
+  if (coords.length === 0) return null;
+
+  let dist = 0;
+  for (let i = 1; i < coords.length; i++) {
+    dist += haversine(coords[i-1][0], coords[i-1][1], coords[i][0], coords[i][1]);
+  }
+  const km = (dist / 1000);
+
+  let h=0, m=0;
+  if (times.length > 1) {
+    const diff = times[times.length-1] - times[0];
+    h = Math.floor(diff / (1000*60*60));
+    m = Math.floor((diff % (1000*60*60)) / (1000*60));
+  }
+
+  let drop = 0;
+  if (elevs.length > 0) drop = Math.round(Math.max(...elevs) - Math.min(...elevs));
+
+  let dateStr = '';
+  if (times.length > 0) {
+    const t0 = times[0];
+    dateStr = `${String(t0.getDate()).padStart(2,'0')}.${String(t0.getMonth()+1).padStart(2,'0')}.${t0.getFullYear()}`;
+  }
+
+  return { date: dateStr, km: km.toFixed(2), h:String(h), m:String(m), drop:String(drop), file:fileName };
+}
+
+async function handleGpxFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = function(e) {
+      try {
         const parser = new DOMParser();
-        const xmlDoc = parser.parseFromString(e.target.result, 'application/xml');
-
-        const trkpts = xmlDoc.getElementsByTagName('trkpt');
-        if (trkpts.length === 0) {
-          alert('Файл не содержит треков');
-          return;
+        const xml = parser.parseFromString(e.target.result, 'application/xml');
+        const trks = Array.from(xml.getElementsByTagName('trk'));
+        const added = [];
+        if (trks.length === 0) {
+          const trkpts = Array.from(xml.getElementsByTagName('trkpt'));
+          if (trkpts.length > 0) {
+            const res = analyzeTrackPoints(trkpts, file.name);
+            if (res) added.push(res);
+          }
+        } else {
+          for (const trk of trks) {
+            const trkpts = Array.from(trk.getElementsByTagName('trkpt'));
+            const res = analyzeTrackPoints(trkpts, file.name);
+            if (res) added.push(res);
+          }
         }
+        resolve(added);
+      } catch (err) { reject(err); }
+    };
+    reader.readAsText(file);
+  });
+}
 
-        let coords = [];
-        let times = [];
-        let elevs = [];
+function renderTable(rowsFull) {
+  const outTable = document.getElementById('outTable');
+  const tbody = outTable.querySelector('tbody');
+  tbody.innerHTML = '';
+  if (!rowsFull || rowsFull.length===0) { outTable.style.display='none'; return; }
+  outTable.style.display='table';
+  rowsFull.forEach((r,i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${i+1}</td><td>${r.date}</td><td>${r.km}</td><td>${r.h}</td><td>${r.m}</td><td>${r.drop}</td><td>${r.file}</td>`;
+    tbody.appendChild(tr);
+  });
+}
 
-        for (let pt of trkpts) {
-          let lat = parseFloat(pt.getAttribute('lat'));
-          let lon = parseFloat(pt.getAttribute('lon'));
-          let eleTag = pt.getElementsByTagName('ele')[0];
-          let timeTag = pt.getElementsByTagName('time')[0];
+function parseTracksXml(xmlString) {
+  const parser = new DOMParser();
+  const xml = parser.parseFromString(xmlString, 'application/xml');
+  const rowEls = Array.from(xml.getElementsByTagName('row'));
+  return rowEls.map(el => ({
+    date: el.getAttribute('date')||'',
+    km: el.getAttribute('km')||'',
+    h: el.getAttribute('h')||'',
+    m: el.getAttribute('m')||'',
+    drop: el.getAttribute('drop')||'',
+    file: el.getAttribute('file')||''
+  }));
+}
 
-          if (lat && lon) coords.push([lat, lon]);
-          if (eleTag) elevs.push(parseFloat(eleTag.textContent));
-          if (timeTag) times.push(new Date(timeTag.textContent));
-        }
+function buildXmlDocFromRows(rowsArray) {
+  const doc = document.implementation.createDocument('', 'tracks', null);
+  for (const r of rowsArray) {
+    const row = doc.createElement('row');
+    row.setAttribute('date', r.date);
+    row.setAttribute('km', r.km);
+    row.setAttribute('h', r.h);
+    row.setAttribute('m', r.m);
+    row.setAttribute('drop', r.drop);
+    row.setAttribute('file', r.file);
+    doc.documentElement.appendChild(row);
+  }
+  return doc;
+}
 
-        function haversine(lat1, lon1, lat2, lon2) {
-          const R = 6371e3;
-          const toRad = x => x * Math.PI / 180;
-          const dLat = toRad(lat2 - lat1);
-          const dLon = toRad(lon2 - lon1);
-          const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-                    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
-                    Math.sin(dLon/2) * Math.sin(dLon/2);
-          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-          return R * c;
-        }
+function xmlToString(doc) { return new XMLSerializer().serializeToString(doc); }
+function triggerDownload(contentStr, filename) {
+  const blob = new Blob([contentStr], {type:'application/xml'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+}
 
-        let dist = 0;
-        for (let i = 1; i < coords.length; i++) {
-          dist += haversine(coords[i-1][0], coords[i-1][1], coords[i][0], coords[i][1]);
-        }
-        dist = (dist / 1000).toFixed(2);
+document.getElementById('processBtn').addEventListener('click', () => {
+  const input = document.createElement('input');
+  input.type='file'; input.accept='.gpx'; input.multiple=true;
+  input.onchange=async evt=>{
+    rows=[]; totalProcessed=0;
+    const files = Array.from(evt.target.files||[]);
+    for (const f of files) {
+      const added = await handleGpxFile(f);
+      rows.push(...added); totalProcessed+=added.length;
+    }
+    // сортировка по дате
+    rows.sort((a,b)=>parseDateStr(a.date)-parseDateStr(b.date));
+    document.getElementById('count').textContent=totalProcessed;
+    renderTable(rows);
+    document.getElementById('saveBtn').disabled = rows.length===0;
+  };
+  input.click();
+});
 
-        let duration = {h:0, m:0};
-        let durationStr = "нет данных";
-        if (times.length > 1) {
-          let diffMs = times[times.length-1] - times[0];
-          let hours = Math.floor(diffMs / (1000*60*60));
-          let mins = Math.floor((diffMs % (1000*60*60)) / (1000*60));
-          duration = {h: hours, m: mins};
-          durationStr = `${hours}ч ${mins}м`;
-        }
-
-        let elevDiff = "нет данных";
-        if (elevs.length > 1) {
-          elevDiff = (Math.max(...elevs) - Math.min(...elevs)).toFixed(0);
-        }
-
-        let dateStr = times.length > 0 ? times[0].toLocaleDateString('ru-RU') : "нет данных";
-
-        lastData = {date: dateStr, km: dist, h: duration.h, m: duration.m, drop: elevDiff};
-
-        // Формируем имя файла сразу после анализа
-        let [day, month, year] = dateStr.split('.');
-        let shortYear = year.slice(-2);
-        let kmInt = String(Math.round(parseFloat(dist) * 100)).padStart(3, '0');
-        generatedFileName = `${day}${month}${shortYear}-${kmInt}.xml`;
-
-        const tbody = document.querySelector('#infoTable tbody');
-        tbody.innerHTML = `<tr><td>${dateStr}</td><td>${dist}</td><td>${durationStr}</td><td>${elevDiff}</td></tr>`;
-        document.getElementById('infoTable').style.display = 'table';
-
-        // Показ имени файла
-        const fileNameDisplay = document.getElementById('fileNameDisplay');
-        fileNameDisplay.style.display = 'block';
-        fileNameDisplay.textContent = `Файл будет сохранён как: ${generatedFileName}`;
-
-        document.getElementById('saveBtn').style.display = 'inline-block';
-        document.getElementById('exitBtn').style.display = 'inline-block';
+document.getElementById('saveBtn').addEventListener('click', () => {
+  if (rows.length===0) return;
+  const inputXml=document.createElement('input');
+  inputXml.type='file'; inputXml.accept='.xml';
+  inputXml.onchange=evt=>{
+    const files=Array.from(evt.target.files||[]);
+    if (files.length===0) {
+      const newDoc=buildXmlDocFromRows(rows);
+      triggerDownload(xmlToString(newDoc),'tracksArchive.xml');
+      document.getElementById('message').textContent=`Добавлено ${rows.length} треков.`;
+      renderTable(rows);
+    } else {
+      const reader=new FileReader();
+      reader.onload=e=>{
+        const existing=parseTracksXml(e.target.result);
+        const merged=existing.concat(rows);
+        merged.sort((a,b)=>parseDateStr(a.date)-parseDateStr(b.date));
+        const doc=buildXmlDocFromRows(merged);
+        triggerDownload(xmlToString(doc),'tracksArchive.xml');
+        document.getElementById('message').textContent=`Добавлено ${rows.length} треков.`;
+        renderTable(merged);
+        document.getElementById('count').textContent=merged.length;
       };
-      reader.readAsText(file);
-    });
-
-    document.getElementById('xmlInput').addEventListener('change', function(evt) {
-      const file = evt.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = function(e) {
-        existingXML = e.target.result;
-      };
-      reader.readAsText(file);
-    });
-
-    document.getElementById('saveBtn').addEventListener('click', function(){
-      if (!lastData) return;
-
-      let xmlDoc;
-      if (existingXML) {
-        const parser = new DOMParser();
-        xmlDoc = parser.parseFromString(existingXML, 'application/xml');
-      } else {
-        xmlDoc = document.implementation.createDocument(null, "tracks");
-      }
-
-      const row = xmlDoc.createElement("row");
-      row.setAttribute("date", lastData.date);
-      row.setAttribute("km", lastData.km);
-      row.setAttribute("h", lastData.h);
-      row.setAttribute("m", lastData.m);
-      row.setAttribute("drop", lastData.drop);
-
-      xmlDoc.documentElement.appendChild(row);
-
-      const serializer = new XMLSerializer();
-      const xmlString = serializer.serializeToString(xmlDoc);
-
-      const blob = new Blob([xmlString], { type: "application/xml" });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = generatedFileName || "tracks.xml";
-      link.click();
-    });
-
-    document.getElementById('exitBtn').addEventListener('click', function(){
-      document.body.innerHTML = '<h2>Программа завершена</h2>';
-    });
-  </script>
+      reader.readAsText(files[0]);
+    }
+  };
+  inputXml.click();
+});
+</script>
 </body>
 </html>
